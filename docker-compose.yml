@@ -1,0 +1,107 @@
+services:
+  config-svr:
+    image: mongo:7.0
+    container_name: config-svr
+    command: mongod --configsvr --replSet configRS --port 27019 --bind_ip_all
+    ports:
+      - "27019:27019"
+    networks:
+      - mongo-shard-net
+    healthcheck:
+      test: mongosh --port 27019 --eval "db.adminCommand('ping')" --quiet
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  shard1:
+    image: mongo:7.0
+    container_name: shard1
+    command: mongod --shardsvr --replSet shard1RS --port 27018 --bind_ip_all
+    ports:
+      - "27118:27018"
+    networks:
+      - mongo-shard-net
+    healthcheck:
+      test: mongosh --port 27018 --eval "db.adminCommand('ping')" --quiet
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  shard2:
+    image: mongo:7.0
+    container_name: shard2
+    command: mongod --shardsvr --replSet shard2RS --port 27018 --bind_ip_all
+    ports:
+      - "27218:27018"
+    networks:
+      - mongo-shard-net
+    healthcheck:
+      test: mongosh --port 27018 --eval "db.adminCommand('ping')" --quiet
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rs-init:
+    image: mongo:7.0
+    container_name: rs-init
+    depends_on:
+      config-svr:
+        condition: service_healthy
+      shard1:
+        condition: service_healthy
+      shard2:
+        condition: service_healthy
+    networks:
+      - mongo-shard-net
+    entrypoint: >
+      bash -c '
+        echo "Инициализация configRS..."
+        mongosh --host config-svr --port 27019 --eval "
+          rs.initiate({_id: \"configRS\", configsvr: true, members: [{_id: 0, host: \"config-svr:27019\"}]})
+        "
+        echo "Инициализация shard1RS..."
+        mongosh --host shard1 --port 27018 --eval "
+          rs.initiate({_id: \"shard1RS\", members: [{_id: 0, host: \"shard1:27018\"}]})
+        "
+        echo "Инициализация shard2RS..."
+        mongosh --host shard2 --port 27018 --eval "
+          rs.initiate({_id: \"shard2RS\", members: [{_id: 0, host: \"shard2:27018\"}]})
+        "
+        echo "Ожидание стабилизации реплик (10 сек)..."
+        sleep 10
+        echo "Replica sets инициализированы."
+      '
+
+  mongos:
+    image: mongo:7.0
+    container_name: mongos
+    command: mongos --configdb configRS/config-svr:27019 --port 27017 --bind_ip_all
+    ports:
+      - "27017:27017"
+    depends_on:
+      rs-init:
+        condition: service_completed_successfully
+    networks:
+      - mongo-shard-net
+    healthcheck:
+      test: mongosh --port 27017 --eval "db.adminCommand('ping')" --quiet
+      interval: 5s
+      timeout: 10s
+      start_period: 15s
+      retries: 10
+
+  mongo-init:
+    image: mongo:7.0
+    container_name: mongo-init
+    depends_on:
+      mongos:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts
+    entrypoint: ["bash", "/scripts/init-shard.sh"]
+    networks:
+      - mongo-shard-net
+
+networks:
+  mongo-shard-net:
+    driver: bridge

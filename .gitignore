@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.env
+loadtest/results.json
+loadtest/charts/
